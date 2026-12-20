@@ -9,10 +9,37 @@ defmodule PinStripe.WebhookHandler.Transformers.GenerateHandleEvent do
   def transform(dsl_state) do
     handlers = PinStripe.WebhookHandler.Info.handlers(dsl_state)
 
-    # Generate only the handle_event/2 function
-    code = generate_handle_event_functions(handlers)
+    case find_duplicate(handlers) do
+      nil ->
+        # Generate only the handle_event/2 function
+        code = generate_handle_event_functions(handlers)
+        {:ok, Spark.Dsl.Transformer.eval(dsl_state, [], code)}
 
-    {:ok, Spark.Dsl.Transformer.eval(dsl_state, [], code)}
+      duplicate ->
+        {:error,
+         Spark.Error.DslError.exception(
+           message:
+             "Duplicate webhook handler for event type #{inspect(duplicate.event_type)}. Each event type can only be handled once per module.",
+           path: [:handlers, duplicate.event_type],
+           module: Spark.Dsl.Transformer.get_persisted(dsl_state, :module),
+           location: Spark.Dsl.Entity.anno(duplicate)
+         )}
+    end
+  end
+
+  defp find_duplicate(handlers) do
+    handlers
+    |> Enum.reduce_while(MapSet.new(), fn handler, seen ->
+      if MapSet.member?(seen, handler.event_type) do
+        {:halt, handler}
+      else
+        {:cont, MapSet.put(seen, handler.event_type)}
+      end
+    end)
+    |> case do
+      %MapSet{} -> nil
+      duplicate -> duplicate
+    end
   end
 
   defp generate_handle_event_functions(handlers) do
