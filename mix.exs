@@ -37,7 +37,8 @@ defmodule PinStripe.MixProject do
       {:sobelow, "~> 0.13", only: [:dev, :test], runtime: false},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
       {:ex_doc, "~> 0.31", only: :dev, runtime: false},
-      {:usage_rules, "~> 0.1", only: [:dev, :test], runtime: false},
+      {:usage_rules, "~> 1.0", only: [:dev, :test], runtime: false},
+      {:jason, "~> 1.4"},
       {:req, "~> 0.5.0 or ~> 0.6.0 or ~> 0.7.0"},
       {:spark, "~> 2.3"},
       {:igniter, "~> 0.6", optional: true},
@@ -86,7 +87,6 @@ defmodule PinStripe.MixProject do
         "Mix Tasks": [
           Mix.Tasks.PinStripe.Install,
           Mix.Tasks.PinStripe.Gen.Handler,
-          Mix.Tasks.PinStripe.SetWebhookPath,
           Mix.Tasks.PinStripe.SyncApiVersion,
           Mix.Tasks.PinStripe.SyncWebhookHandlers,
           Mix.Tasks.PinStripe.UpdateSupportedEvents

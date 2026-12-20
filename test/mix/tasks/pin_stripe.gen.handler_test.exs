@@ -303,8 +303,7 @@ defmodule Mix.Tasks.PinStripe.Gen.HandlerTest do
 
         module_diff =
           Igniter.Test.diff(igniter,
-            only:
-              "lib/test/stripe_webhook_handlers/customer_cash_balance_transaction_created.ex"
+            only: "lib/test/stripe_webhook_handlers/customer_cash_balance_transaction_created.ex"
           )
 
         assert module_diff =~
