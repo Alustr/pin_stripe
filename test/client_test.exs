@@ -302,4 +302,55 @@ defmodule PinStripe.ClientTest do
       assert {:ok, %{body: %{"id" => "bps_123"}}} = result
     end
   end
+
+  describe "payment_intents" do
+    test "creates a payment intent" do
+      Mock.stub_create(:payment_intents, %{
+        "id" => "pi_123",
+        "object" => "payment_intent",
+        "amount" => 2000,
+        "currency" => "usd"
+      })
+
+      result = Client.create(:payment_intents, %{amount: 2000, currency: "usd"})
+
+      assert {:ok, %{body: %{"id" => "pi_123", "object" => "payment_intent"}}} = result
+    end
+
+    test "reads a payment intent by ID" do
+      Mock.stub_read("pi_123", %{
+        "id" => "pi_123",
+        "object" => "payment_intent",
+        "amount" => 2000
+      })
+
+      result = Client.read("pi_123")
+
+      assert {:ok, %{body: %{"id" => "pi_123"}}} = result
+    end
+
+    test "lists payment intents" do
+      Mock.stub_read(:payment_intents, %{
+        "object" => "list",
+        "data" => [%{"id" => "pi_123", "object" => "payment_intent"}],
+        "has_more" => false
+      })
+
+      result = Client.read(:payment_intents)
+
+      assert {:ok, %{body: %{"object" => "list", "data" => [%{"id" => "pi_123"}]}}} = result
+    end
+
+    test "updates a payment intent by ID" do
+      Mock.stub_update("pi_123", %{
+        "id" => "pi_123",
+        "object" => "payment_intent",
+        "metadata" => %{"order_id" => "6735"}
+      })
+
+      result = Client.update("pi_123", %{metadata: %{order_id: "6735"}})
+
+      assert {:ok, %{body: %{"id" => "pi_123", "metadata" => %{"order_id" => "6735"}}}} = result
+    end
+  end
 end
