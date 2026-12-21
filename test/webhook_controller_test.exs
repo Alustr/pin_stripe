@@ -125,6 +125,26 @@ defmodule PinStripe.WebhookControllerTest do
 
       assert log =~ "Received webhook without type field"
     end
+
+    test "verifies signature before checking for type field" do
+      payload = %{"id" => "evt_123"}
+      payload_json = Jason.encode!(payload)
+
+      conn =
+        conn(:post, "/webhooks/stripe", payload_json)
+        |> put_req_header("content-type", "application/json")
+        |> assign(:raw_body, [payload_json])
+
+      log =
+        capture_log(fn ->
+          conn = TestWebhookController.create(conn, payload)
+          assert conn.status == 400
+          assert conn.resp_body == "invalid signature"
+          assert conn.halted
+        end)
+
+      assert log =~ "Invalid signature"
+    end
   end
 
   describe "verify_signature plug" do
@@ -258,9 +278,188 @@ defmodule PinStripe.WebhookControllerTest do
       payload = %{"type" => "customer.created", "id" => "evt_123"}
       conn = build_webhook_conn(payload)
 
-      assert_raise MatchError, fn ->
+      assert_raise ArgumentError, ~r/whsec_/, fn ->
         TestWebhookController.create(conn, payload)
       end
+    end
+
+    test "raises ArgumentError when secret is nil" do
+      Application.put_env(:pin_stripe, :stripe_webhook_secret, nil)
+
+      payload = %{"type" => "customer.created", "id" => "evt_123"}
+      conn = build_webhook_conn(payload)
+
+      assert_raise ArgumentError, ~r/whsec_/, fn ->
+        TestWebhookController.create(conn, payload)
+      end
+    end
+
+    test "rejects bare whsec_ prefix with empty suffix" do
+      Application.put_env(:pin_stripe, :stripe_webhook_secret, "whsec_")
+
+      payload = %{"type" => "customer.created", "id" => "evt_123"}
+      conn = build_webhook_conn_with_secret(payload, "whsec_")
+
+      assert_raise ArgumentError, ~r/whsec_/, fn ->
+        TestWebhookController.create(conn, payload)
+      end
+    end
+
+    test "rejects request gracefully when raw_body assign is missing" do
+      payload = %{"type" => "customer.created", "id" => "evt_123"}
+      payload_json = Jason.encode!(payload)
+
+      signature =
+        WebhookSignature.sign(payload_json, System.system_time(:second), @webhook_secret)
+
+      conn =
+        conn(:post, "/webhooks/stripe", payload_json)
+        |> put_req_header("content-type", "application/json")
+        |> put_req_header("stripe-signature", signature)
+
+      log =
+        capture_log(fn ->
+          conn = TestWebhookController.create(conn, payload)
+          assert conn.status == 400
+          assert conn.resp_body == "invalid signature"
+          assert conn.halted
+        end)
+
+      assert log =~ "raw_body"
+    end
+  end
+
+  describe "per-controller webhook secret configuration" do
+    @connect_secret "whsec_connect_secret_98765"
+
+    defmodule ConnectWebhookController do
+      use PinStripe.WebhookController, secret_key: :stripe_connect_webhook_secret
+
+      handle "account.updated", fn event ->
+        send(self(), {:connect_handled, event})
+        :ok
+      end
+    end
+
+    defmodule DynamicSecretHelper do
+      def fetch_secret, do: "whsec_dynamic_mfa_secret"
+    end
+
+    defmodule DynamicSecretWebhookController do
+      use PinStripe.WebhookController, secret: {DynamicSecretHelper, :fetch_secret, []}
+
+      handle "account.updated", fn event ->
+        send(self(), {:dynamic_handled, event})
+        :ok
+      end
+    end
+
+    defmodule BinarySecretWebhookController do
+      use PinStripe.WebhookController, secret: "whsec_binary_secret_123"
+
+      handle "account.updated", fn event ->
+        send(self(), {:binary_handled, event})
+        :ok
+      end
+    end
+
+    defmodule NilSecretWebhookController do
+      use PinStripe.WebhookController, secret: nil
+
+      handle "account.updated", fn event ->
+        send(self(), {:nil_handled, event})
+        :ok
+      end
+    end
+
+    test "uses custom secret_key from :pin_stripe application env" do
+      Application.put_env(:pin_stripe, :stripe_connect_webhook_secret, @connect_secret)
+
+      on_exit(fn ->
+        Application.delete_env(:pin_stripe, :stripe_connect_webhook_secret)
+      end)
+
+      payload = %{"type" => "account.updated", "id" => "evt_connect"}
+      conn = build_webhook_conn_with_secret(payload, @connect_secret)
+
+      conn = ConnectWebhookController.create(conn, payload)
+
+      assert conn.status == 200
+      assert_received {:connect_handled, ^payload}
+    end
+
+    test "rejects events signed with default secret on custom secret_key controller" do
+      Application.put_env(:pin_stripe, :stripe_connect_webhook_secret, @connect_secret)
+
+      on_exit(fn ->
+        Application.delete_env(:pin_stripe, :stripe_connect_webhook_secret)
+      end)
+
+      payload = %{"type" => "account.updated", "id" => "evt_connect"}
+      conn = build_webhook_conn(payload)
+
+      log =
+        capture_log(fn ->
+          conn = ConnectWebhookController.create(conn, payload)
+          assert conn.status == 400
+          assert conn.halted
+        end)
+
+      assert log =~ "Invalid signature"
+    end
+
+    test "uses MFA tuple passed via :secret option" do
+      payload = %{"type" => "account.updated", "id" => "evt_mfa"}
+      conn = build_webhook_conn_with_secret(payload, "whsec_dynamic_mfa_secret")
+
+      conn = DynamicSecretWebhookController.create(conn, payload)
+
+      assert conn.status == 200
+      assert_received {:dynamic_handled, ^payload}
+    end
+
+    test "uses binary passed via :secret option" do
+      payload = %{"type" => "account.updated", "id" => "evt_binary"}
+      conn = build_webhook_conn_with_secret(payload, "whsec_binary_secret_123")
+
+      conn = BinarySecretWebhookController.create(conn, payload)
+
+      assert conn.status == 200
+      assert_received {:binary_handled, ^payload}
+    end
+
+    test "raises ArgumentError when :secret is explicitly nil instead of falling back to default" do
+      payload = %{"type" => "account.updated", "id" => "evt_nil"}
+      conn = build_webhook_conn(payload)
+
+      assert_raise ArgumentError, ~r/whsec_/, fn ->
+        NilSecretWebhookController.create(conn, payload)
+      end
+
+      refute_received {:nil_handled, _}
+    end
+
+    test "raises ArgumentError for invalid :secret option" do
+      assert_raise ArgumentError, ~r/Invalid :secret option/, fn ->
+        apply(PinStripe.WebhookController, :resolve_secret!, [12_345, :stripe_webhook_secret])
+      end
+    end
+  end
+
+  describe "duplicate event type verifier" do
+    test "raises Spark.Error.DslError when duplicate event types are declared" do
+      assert_raise Spark.Error.DslError,
+                   ~r/Duplicate webhook handler for event type "customer.created"/,
+                   fn ->
+                     Code.compile_string("""
+                     defmodule PinStripe.DuplicateHandlerTestController do
+                       use PinStripe.WebhookHandler
+
+                       handle "customer.created", fn _event -> :ok end
+                       handle "customer.created", fn _event -> :ok end
+                     end
+                     """)
+                   end
     end
   end
 
@@ -414,10 +613,14 @@ defmodule PinStripe.WebhookControllerTest do
   # Helper functions
 
   defp build_webhook_conn(payload, timestamp \\ nil) do
+    build_webhook_conn_with_secret(payload, @webhook_secret, timestamp)
+  end
+
+  defp build_webhook_conn_with_secret(payload, secret, timestamp \\ nil) do
     timestamp = timestamp || System.system_time(:second)
     payload_json = Jason.encode!(payload)
 
-    signature = WebhookSignature.sign(payload_json, timestamp, @webhook_secret)
+    signature = WebhookSignature.sign(payload_json, timestamp, secret)
 
     conn(:post, "/webhooks/stripe", payload_json)
     |> put_req_header("content-type", "application/json")

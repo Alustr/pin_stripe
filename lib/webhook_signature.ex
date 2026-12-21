@@ -57,8 +57,13 @@ defmodule PinStripe.WebhookSignature do
   Returns `:ok` if the signature is valid and not expired.
   Returns `{:error, reason}` otherwise.
 
-  The signature must be less than 300 seconds (5 minutes) old to prevent
-  replay attacks.
+  Supports headers with multiple `v1` signatures (sent by Stripe during webhook
+  signing secret rotation) and succeeds if any `v1` signature matches.
+
+  ## Options
+
+    * `:tolerance` - Maximum age of the signature in seconds to prevent replay
+      attacks (default: `300`, i.e. 5 minutes).
 
   ## Examples
 
@@ -69,16 +74,19 @@ defmodule PinStripe.WebhookSignature do
       iex> PinStripe.WebhookSignature.verify(payload, signature, secret)
       :ok
   """
-  @spec verify(binary(), binary(), binary()) :: :ok | {:error, binary()}
-  def verify(payload, signature, secret) do
-    with {:ok, timestamp, hash} <- parse(signature, @schema) do
+  @spec verify(binary(), binary(), binary(), keyword()) :: :ok | {:error, binary()}
+  def verify(payload, signature, secret, opts \\ []) do
+    tolerance = Keyword.get(opts, :tolerance, @valid_period_in_seconds)
+
+    with {:ok, timestamp, hashes} <- parse(signature, @schema) do
       current_timestamp = System.system_time(:second)
+      expected = hash(timestamp, payload, secret)
 
       cond do
-        timestamp + @valid_period_in_seconds < current_timestamp ->
+        timestamp + tolerance < current_timestamp ->
           {:error, "signature is expired"}
 
-        not Plug.Crypto.secure_compare(hash, hash(timestamp, payload, secret)) ->
+        not Enum.any?(hashes, &Plug.Crypto.secure_compare(&1, expected)) ->
           {:error, "signature is incorrect"}
 
         true ->
@@ -88,15 +96,21 @@ defmodule PinStripe.WebhookSignature do
   end
 
   defp parse(signature, schema) do
-    parsed =
-      for pair <- String.split(signature, ","),
-          destructure([key, value], String.split(pair, "=", parts: 2)),
-          do: {key, value},
-          into: %{}
+    {timestamp, hashes} =
+      signature
+      |> String.split(",")
+      |> Enum.reduce({nil, []}, fn pair, {ts, acc} ->
+        case String.split(pair, "=", parts: 2) do
+          ["t", value] -> {value, acc}
+          [^schema, value] when value != "" -> {ts, [value | acc]}
+          _ -> {ts, acc}
+        end
+      end)
 
-    with %{"t" => timestamp, ^schema => hash} <- parsed,
-         {timestamp, ""} <- Integer.parse(timestamp) do
-      {:ok, timestamp, hash}
+    with timestamp when is_binary(timestamp) <- timestamp,
+         {parsed_ts, ""} <- Integer.parse(timestamp),
+         [_ | _] = hashes <- Enum.reverse(hashes) do
+      {:ok, parsed_ts, hashes}
     else
       _ -> {:error, "signature is in a wrong format or is missing #{schema} schema"}
     end

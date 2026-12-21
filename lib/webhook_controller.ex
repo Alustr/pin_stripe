@@ -38,6 +38,22 @@ defmodule PinStripe.WebhookController do
       config :pin_stripe,
         stripe_webhook_secret: "whsec_..."
 
+  ### Multiple Webhook Endpoints
+
+  If your application handles multiple Stripe webhook endpoints with different
+  signing secrets (for example, a standard account endpoint and a Stripe Connect
+  endpoint), pass `:secret_key` or `:secret` when using `PinStripe.WebhookController`:
+
+      # Reads Application.fetch_env!(:pin_stripe, :stripe_connect_webhook_secret)
+      defmodule MyAppWeb.StripeConnectWebhookController do
+        use PinStripe.WebhookController, secret_key: :stripe_connect_webhook_secret
+      end
+
+      # Or resolve dynamically via an MFA tuple
+      defmodule MyAppWeb.DynamicWebhookController do
+        use PinStripe.WebhookController, secret: {MyApp.StripeConfig, :webhook_secret, []}
+      end
+
   ## Security
 
   This controller automatically verifies webhook signatures using the
@@ -110,44 +126,60 @@ defmodule PinStripe.WebhookController do
       end
   """
 
-  defmacro __using__(_opts) do
+  @default_secret_sentinel :__pin_stripe_default_secret__
+
+  defmacro __using__(opts) do
+    secret_opt = Keyword.get(opts, :secret, @default_secret_sentinel)
+    secret_key = Keyword.get(opts, :secret_key, :stripe_webhook_secret)
+
     quote do
       use PinStripe.WebhookHandler
       use Phoenix.Controller, formats: [:json]
       import Plug.Conn
       require Logger
 
+      @pin_stripe_secret_opt unquote(secret_opt)
+      @pin_stripe_secret_key unquote(secret_key)
+
       @doc """
       Handles incoming Stripe webhook events.
 
-      Expects a JSON payload with at least a "type" field indicating the event type.
+      Verifies the `stripe-signature` header and dispatches events with a `"type"`
+      field to the matching `handle/2` clause.
       """
-      def create(conn, %{"type" => type} = params) do
+      def create(conn, params) do
         conn = verify_signature(conn)
 
         if conn.halted do
           conn
         else
-          Logger.info("[#{inspect(__MODULE__)}] Received webhook: #{type}")
-
-          # Forward to this module's handle_event function (generated via `use PinStripe.WebhookHandler` above)
-          __MODULE__.handle_event(type, params)
-
-          send_resp(conn, 200, "")
+          dispatch_event(conn, params)
         end
       end
 
-      def create(conn, _params) do
+      defp dispatch_event(conn, %{"type" => type} = params) do
+        Logger.info("[#{inspect(__MODULE__)}] Received webhook: #{type}")
+
+        # Forward to this module's handle_event function (generated via `use PinStripe.WebhookHandler` above)
+        __MODULE__.handle_event(type, params)
+
+        send_resp(conn, 200, "")
+      end
+
+      defp dispatch_event(conn, _params) do
         Logger.warning("[#{inspect(__MODULE__)}] Received webhook without type field")
         send_resp(conn, 400, "missing event type")
       end
 
       defp verify_signature(conn) do
-        secret = Application.fetch_env!(:pin_stripe, :stripe_webhook_secret)
-        "whsec_" <> _ = secret
+        secret =
+          PinStripe.WebhookController.resolve_secret!(
+            @pin_stripe_secret_opt,
+            @pin_stripe_secret_key
+          )
 
         with {:ok, signature} <- get_signature(conn),
-             raw_body <- reconstruct_raw_body(conn),
+             {:ok, raw_body} <- reconstruct_raw_body(conn),
              :ok <- PinStripe.WebhookSignature.verify(raw_body, signature, secret) do
           conn
         else
@@ -167,12 +199,58 @@ defmodule PinStripe.WebhookController do
         end
       end
 
-      defp reconstruct_raw_body(conn) do
+      defp reconstruct_raw_body(%{assigns: %{raw_body: chunks}}) when is_list(chunks) do
         # Chunks are prepended, so reverse before concatenating
-        conn.assigns.raw_body
-        |> Enum.reverse()
-        |> IO.iodata_to_binary()
+        raw_body =
+          chunks
+          |> Enum.reverse()
+          |> IO.iodata_to_binary()
+
+        {:ok, raw_body}
+      end
+
+      defp reconstruct_raw_body(_conn) do
+        {:error,
+         "missing raw_body in conn.assigns; ensure PinStripe.ParsersWithRawBody is configured for this webhook path"}
       end
     end
+  end
+
+  @doc false
+  def resolve_secret!(@default_secret_sentinel, secret_key) when is_atom(secret_key) do
+    :pin_stripe
+    |> Application.fetch_env!(secret_key)
+    |> validate_secret!(secret_key)
+  end
+
+  def resolve_secret!({module, fun, args}, _secret_key)
+      when is_atom(module) and is_atom(fun) and is_list(args) do
+    apply(module, fun, args)
+    |> validate_secret!(:secret)
+  end
+
+  def resolve_secret!(secret, _secret_key) when is_binary(secret) do
+    validate_secret!(secret, :secret)
+  end
+
+  def resolve_secret!(nil, _secret_key) do
+    validate_secret!(nil, :secret)
+  end
+
+  def resolve_secret!(_invalid, _secret_key) do
+    raise ArgumentError,
+          "Invalid :secret option for PinStripe.WebhookController; expected a {module, fun, args} tuple or a \"whsec_...\" string."
+  end
+
+  defp validate_secret!("whsec_" <> rest = secret, _source) when byte_size(rest) > 0, do: secret
+
+  defp validate_secret!(nil, source) do
+    raise ArgumentError,
+          "Stripe webhook secret (#{inspect(source)}) is nil. Configure a signing secret starting with \"whsec_\"."
+  end
+
+  defp validate_secret!(_invalid, source) do
+    raise ArgumentError,
+          "Invalid Stripe webhook secret (#{inspect(source)}): expected a binary starting with \"whsec_\" followed by a non-empty secret."
   end
 end

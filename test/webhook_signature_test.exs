@@ -118,5 +118,56 @@ defmodule PinStripe.WebhookSignatureTest do
       assert {:error, error} = WebhookSignature.verify(@payload, signature, @secret)
       assert error =~ "wrong format"
     end
+
+    test "accepts header with multiple v1 signatures when first matches (secret rotation)" do
+      timestamp = System.system_time(:second)
+      "t=" <> rest = WebhookSignature.sign(@payload, timestamp, @secret)
+      [_, valid_v1] = String.split(rest, ",v1=", parts: 2)
+      other_v1 = :crypto.hash(:sha256, "old_secret") |> Base.encode16(case: :lower)
+
+      signature = "t=#{timestamp},v1=#{valid_v1},v1=#{other_v1}"
+
+      assert :ok = WebhookSignature.verify(@payload, signature, @secret)
+    end
+
+    test "accepts header with multiple v1 signatures when second matches (secret rotation)" do
+      timestamp = System.system_time(:second)
+      "t=" <> rest = WebhookSignature.sign(@payload, timestamp, @secret)
+      [_, valid_v1] = String.split(rest, ",v1=", parts: 2)
+      other_v1 = :crypto.hash(:sha256, "old_secret") |> Base.encode16(case: :lower)
+
+      signature = "t=#{timestamp},v1=#{other_v1},v1=#{valid_v1}"
+
+      assert :ok = WebhookSignature.verify(@payload, signature, @secret)
+    end
+
+    test "rejects header with multiple v1 signatures when none match" do
+      timestamp = System.system_time(:second)
+      bad_v1_a = :crypto.hash(:sha256, "wrong1") |> Base.encode16(case: :lower)
+      bad_v1_b = :crypto.hash(:sha256, "wrong2") |> Base.encode16(case: :lower)
+
+      signature = "t=#{timestamp},v1=#{bad_v1_a},v1=#{bad_v1_b}"
+
+      assert {:error, "signature is incorrect"} =
+               WebhookSignature.verify(@payload, signature, @secret)
+    end
+
+    test "accepts header containing other signature schemes alongside v1" do
+      timestamp = System.system_time(:second)
+      valid_sig = WebhookSignature.sign(@payload, timestamp, @secret)
+      signature = "#{valid_sig},v0=legacy_signature"
+
+      assert :ok = WebhookSignature.verify(@payload, signature, @secret)
+    end
+
+    test "supports custom tolerance option" do
+      timestamp = System.system_time(:second) - 400
+      signature = WebhookSignature.sign(@payload, timestamp, @secret)
+
+      assert {:error, "signature is expired"} =
+               WebhookSignature.verify(@payload, signature, @secret)
+
+      assert :ok = WebhookSignature.verify(@payload, signature, @secret, tolerance: 600)
+    end
   end
 end
