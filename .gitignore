@@ -26,3 +26,4 @@ tiny_elixir_stripe-*.tar
 /test/fixtures/stripe_test/
 
 .claude
+.dexter.db*
