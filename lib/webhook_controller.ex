@@ -126,8 +126,10 @@ defmodule PinStripe.WebhookController do
       end
   """
 
+  @default_secret_sentinel :__pin_stripe_default_secret__
+
   defmacro __using__(opts) do
-    secret_opt = Keyword.get(opts, :secret)
+    secret_opt = Keyword.get(opts, :secret, @default_secret_sentinel)
     secret_key = Keyword.get(opts, :secret_key, :stripe_webhook_secret)
 
     quote do
@@ -215,7 +217,7 @@ defmodule PinStripe.WebhookController do
   end
 
   @doc false
-  def resolve_secret!(nil, secret_key) when is_atom(secret_key) do
+  def resolve_secret!(@default_secret_sentinel, secret_key) when is_atom(secret_key) do
     :pin_stripe
     |> Application.fetch_env!(secret_key)
     |> validate_secret!(secret_key)
@@ -229,6 +231,10 @@ defmodule PinStripe.WebhookController do
 
   def resolve_secret!(secret, _secret_key) when is_binary(secret) do
     validate_secret!(secret, :secret)
+  end
+
+  def resolve_secret!(nil, _secret_key) do
+    validate_secret!(nil, :secret)
   end
 
   def resolve_secret!(_invalid, _secret_key) do

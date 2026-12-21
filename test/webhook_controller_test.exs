@@ -363,6 +363,15 @@ defmodule PinStripe.WebhookControllerTest do
       end
     end
 
+    defmodule NilSecretWebhookController do
+      use PinStripe.WebhookController, secret: nil
+
+      handle "account.updated", fn event ->
+        send(self(), {:nil_handled, event})
+        :ok
+      end
+    end
+
     test "uses custom secret_key from :pin_stripe application env" do
       Application.put_env(:pin_stripe, :stripe_connect_webhook_secret, @connect_secret)
 
@@ -417,6 +426,17 @@ defmodule PinStripe.WebhookControllerTest do
 
       assert conn.status == 200
       assert_received {:binary_handled, ^payload}
+    end
+
+    test "raises ArgumentError when :secret is explicitly nil instead of falling back to default" do
+      payload = %{"type" => "account.updated", "id" => "evt_nil"}
+      conn = build_webhook_conn(payload)
+
+      assert_raise ArgumentError, ~r/whsec_/, fn ->
+        NilSecretWebhookController.create(conn, payload)
+      end
+
+      refute_received {:nil_handled, _}
     end
 
     test "raises ArgumentError for invalid :secret option" do
