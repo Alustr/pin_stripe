@@ -294,6 +294,17 @@ defmodule PinStripe.WebhookControllerTest do
       end
     end
 
+    test "rejects bare whsec_ prefix with empty suffix" do
+      Application.put_env(:pin_stripe, :stripe_webhook_secret, "whsec_")
+
+      payload = %{"type" => "customer.created", "id" => "evt_123"}
+      conn = build_webhook_conn_with_secret(payload, "whsec_")
+
+      assert_raise ArgumentError, ~r/whsec_/, fn ->
+        TestWebhookController.create(conn, payload)
+      end
+    end
+
     test "rejects request gracefully when raw_body assign is missing" do
       payload = %{"type" => "customer.created", "id" => "evt_123"}
       payload_json = Jason.encode!(payload)
@@ -343,6 +354,15 @@ defmodule PinStripe.WebhookControllerTest do
       end
     end
 
+    defmodule BinarySecretWebhookController do
+      use PinStripe.WebhookController, secret: "whsec_binary_secret_123"
+
+      handle "account.updated", fn event ->
+        send(self(), {:binary_handled, event})
+        :ok
+      end
+    end
+
     test "uses custom secret_key from :pin_stripe application env" do
       Application.put_env(:pin_stripe, :stripe_connect_webhook_secret, @connect_secret)
 
@@ -387,6 +407,22 @@ defmodule PinStripe.WebhookControllerTest do
 
       assert conn.status == 200
       assert_received {:dynamic_handled, ^payload}
+    end
+
+    test "uses binary passed via :secret option" do
+      payload = %{"type" => "account.updated", "id" => "evt_binary"}
+      conn = build_webhook_conn_with_secret(payload, "whsec_binary_secret_123")
+
+      conn = BinarySecretWebhookController.create(conn, payload)
+
+      assert conn.status == 200
+      assert_received {:binary_handled, ^payload}
+    end
+
+    test "raises ArgumentError for invalid :secret option" do
+      assert_raise ArgumentError, ~r/Invalid :secret option/, fn ->
+        apply(PinStripe.WebhookController, :resolve_secret!, [12_345, :stripe_webhook_secret])
+      end
     end
   end
 

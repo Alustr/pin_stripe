@@ -236,7 +236,7 @@ defmodule PinStripe.WebhookController do
           "Invalid :secret option for PinStripe.WebhookController; expected a {module, fun, args} tuple or a \"whsec_...\" string."
   end
 
-  defp validate_secret!("whsec_" <> _ = secret, _source), do: secret
+  defp validate_secret!("whsec_" <> rest = secret, _source) when byte_size(rest) > 0, do: secret
 
   defp validate_secret!(nil, source) do
     raise ArgumentError,
@@ -245,6 +245,6 @@ defmodule PinStripe.WebhookController do
 
   defp validate_secret!(_invalid, source) do
     raise ArgumentError,
-          "Invalid Stripe webhook secret (#{inspect(source)}): expected a binary starting with \"whsec_\"."
+          "Invalid Stripe webhook secret (#{inspect(source)}): expected a binary starting with \"whsec_\" followed by a non-empty secret."
   end
 end
